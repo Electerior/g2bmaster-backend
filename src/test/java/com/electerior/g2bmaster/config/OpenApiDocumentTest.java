@@ -119,6 +119,7 @@ class OpenApiDocumentTest {
 			"GET /api/system/backfill",
 			"POST /api/system/backfill",
 			"DELETE /api/system/backfill",
+			"GET /api/search/notices/{id}/assurance-review",
 			"GET /healthz");
 
 	private static final ObjectMapper MAPPER = new ObjectMapper();
