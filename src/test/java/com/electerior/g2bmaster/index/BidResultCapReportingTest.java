@@ -13,6 +13,7 @@ import com.electerior.g2bmaster.integration.g2b.G2bApiClient;
 import com.electerior.g2bmaster.notice.BidResultRepository;
 import com.electerior.g2bmaster.notice.G2bEndpoints;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,25 @@ class BidResultCapReportingTest {
 		item.put("bidwinnrNm", "가나건설");
 		item.put("rgstDt", "2026-08-29 19:07:20");
 		return item;
+	}
+
+	@Test
+	void 누락된_한달을_7일_이내의_연속된_조회로_복구한다() {
+		when(stateRepository.readWatermark("bid-result:물품"))
+				.thenReturn(LocalDateTime.of(2026, 11, 10, 14, 55));
+		List<String> windows = new ArrayList<>();
+		when(client.fetchAllPages(anyString(), any(), anyInt(), anyInt())).thenAnswer(inv -> {
+			Map<String, Object> params = inv.getArgument(1);
+			windows.add(params.get("inqryBgnDt") + "~" + params.get("inqryEndDt"));
+			return List.of();
+		});
+
+		var result = service.ingestOne("물품", "test-url", LocalDateTime.of(2026, 12, 10, 16, 23), 0);
+		assertThat(result.ok()).isTrue();
+		assertThat(windows).containsExactly(
+				"202611101425~202611162359", "202611170000~202611232359",
+				"202611240000~202611302359", "202612010000~202612072359",
+				"202612080000~202612101623");
 	}
 
 	@Test

@@ -75,11 +75,11 @@ public class BidResultIngestService {
 	 * 조회하면 그 날짜의 건이 다 보인다). 30분짜리 겹침으로는 이미 지나간 워터마크 뒤로
 	 * 올라오는 건을 영원히 못 잡는다.
 	 *
-	 * <p>비용은 거의 없다. 이 기간은 오퍼레이션의 31일 상한 안이라 창이 하나로 나가고,
-	 * 한 창은 페이지 한두 번이면 끝난다 — 회차당 업종별 1~2콜로, 10분짜리 창을 물을 때와
-	 * 자릿수가 같다. 겹쳐 읽은 건은 upsert 가 흡수한다.
 	 */
 	static final int RESCAN_DAYS = 7;
+
+	/** 낙찰정보서비스가 2026-11-10부터 허용하는 요청 한 건의 최대 달력 일수. */
+	private static final int API_WINDOW_DAYS = 7;
 
 	/** 워터마크가 없는 첫 회차에 거슬러 올라갈 기간(일). 설정이 없으면 공고 쪽과 같은 7일. */
 	static final int DEFAULT_BACKFILL_DAYS = 7;
@@ -87,7 +87,6 @@ public class BidResultIngestService {
 	/**
 	 * 한 업종·한 회차가 받아올 행 수 상한.
 	 *
-	 * <p>낙찰정보는 한 업종 한 달이 7,000건 안팎(실측)이라 31일 창 두 개면 상한에 닿는다.
 	 * 걸리면 그 회차는 거기까지만 색인하고 다음 회차가 이어 받는다.
 	 */
 	static final int MAX_ROWS_PER_RUN = 20_000;
@@ -309,7 +308,7 @@ public class BidResultIngestService {
 	/**
 	 * 기간을 API 가 삼킬 수 있는 창으로 잘라 전부 훑는다.
 	 *
-	 * <p>{@link G2bDates#splitG2bDateRange} 가 31일 상한을 지킨다 — 넘기면 결과코드 07
+	 * <p>{@link G2bDates#splitG2bDateRange} 가 낙찰정보서비스의 7일 상한을 지킨다 — 넘기면 결과코드 07
 	 * (입력범위값 초과)이 나고 그 구간이 통째로 빈다.
 	 *
 	 * <p>회차 상한({@link #MAX_ROWS_PER_RUN})에 걸리면 <b>이미 담은 것이 있을 때는 쪼개지 않고
@@ -322,7 +321,7 @@ public class BidResultIngestService {
 		// 완전히 훑은 가장 먼 끝. 한 창도 못 훑으면 from(=진행 없음)이 된다.
 		LocalDateTime coveredTo = from;
 		List<DateWindow> pending = new ArrayList<>(
-				G2bDates.splitG2bDateRange(from.format(G2B_DT), to.format(G2B_DT)));
+				G2bDates.splitG2bDateRange(from.format(G2B_DT), to.format(G2B_DT), API_WINDOW_DAYS));
 		int splits = 0;
 		int i = 0;
 		while (i < pending.size()) {
