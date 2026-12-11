@@ -38,6 +38,10 @@ public class DocumentIndexRepository {
 	public static final int MAX_BODY_CHARS = 200_000;
 
 	private final NamedParameterJdbcTemplate jdbc;
+	private org.springframework.context.ApplicationEventPublisher events;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setEvents(org.springframework.context.ApplicationEventPublisher events) { this.events = events; }
 
 	public DocumentIndexRepository(NamedParameterJdbcTemplate jdbc) {
 		this.jdbc = jdbc;
@@ -265,6 +269,11 @@ public class DocumentIndexRepository {
 				       content_changed_at = IF(sha256 <=> :sha256, content_changed_at, NOW(6))
 				 WHERE id = :id
 				""", params);
+	}
+
+	/** Publish once after a batch, so aggregate polling can finish while files are being read. */
+	public void notifySearchIndexChanged() {
+		if (events != null) events.publishEvent(new com.electerior.g2bmaster.index.NoticeSearchCache.DataChanged());
 	}
 
 	/**

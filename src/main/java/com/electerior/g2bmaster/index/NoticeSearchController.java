@@ -54,6 +54,7 @@ public class NoticeSearchController {
 	private final BidNoticeIndexRepository repository;
 	private final BidNoticeIngestService ingestService;
 	private final NoticeMarginService marginService;
+	private final NoticeSearchPerformance performance;
 
 	/**
 	 * 기본 검색이 첨부까지 볼 것인가. 기본 켜짐이고, 끄면 {@code /} 가 {@code /text} 와 같아진다.
@@ -63,12 +64,13 @@ public class NoticeSearchController {
 
 	public NoticeSearchController(BidNoticeSearchService searchService, BidNoticeSyncScheduler scheduler,
 			BidNoticeIndexRepository repository, BidNoticeIngestService ingestService,
-			NoticeMarginService marginService, G2bProperties properties) {
+			NoticeMarginService marginService, G2bProperties properties, NoticeSearchPerformance performance) {
 		this.searchService = searchService;
 		this.scheduler = scheduler;
 		this.repository = repository;
 		this.ingestService = ingestService;
 		this.marginService = marginService;
+		this.performance = performance;
 		// 설정 블록이 없는 경로(일부 테스트)에서도 뜨도록 기본값을 둔다.
 		this.attachmentBody = properties.search() == null || properties.search().attachmentBody();
 	}
@@ -87,15 +89,25 @@ public class NoticeSearchController {
 					+ "원가를 아는 공고(딜 분석을 돌렸거나 가격표를 저장한 건)만 값이 있고 나머지는 "
 					+ "marginRate=null 로 뒤에 붙는다. 결과 집합은 줄지 않는다.")
 	@GetMapping
-	public PagedResponse<Map<String, Object>> search(@ModelAttribute NoticeSearchRequest request) {
+	public Object search(@ModelAttribute NoticeSearchRequest request,
+			@RequestParam(defaultValue = "false") boolean fast) {
+		if (fast) return performance.page(request, attachmentBody);
 		return searchService.search(request, attachmentBody);
+	}
+
+	@GetMapping("/count")
+	public Map<String, Object> count(@ModelAttribute NoticeSearchRequest request) {
+		return performance.count(request, attachmentBody);
 	}
 
 	@Operation(summary = "검색 패싯 (첨부 본문 포함)",
 			description = "같은 조건에서 분류·업종·지역·상태별 건수. 검색과 **반드시 같은 후보 집합**을 센다 — "
 					+ "칩의 건수와 목록이 어긋나면 화면이 거짓말을 하게 된다.")
 	@GetMapping("/facets")
-	public Map<String, Object> facets(@ModelAttribute NoticeSearchRequest request) {
+	public Map<String, Object> facets(@ModelAttribute NoticeSearchRequest request,
+			@RequestParam(defaultValue = "false") boolean async,
+			@RequestParam(required = false) String axis) {
+		if (async) return performance.facets(request, attachmentBody, axis);
 		return searchService.facets(request, attachmentBody);
 	}
 
@@ -126,13 +138,19 @@ public class NoticeSearchController {
 	@Operation(summary = "색인 현황",
 			description = "출처별 워터마크·마지막 결과와 분류별 색인 건수. 색인이 언제 것인지 화면에 표시한다.")
 	@GetMapping("/status")
-	public Map<String, Object> status() {
+	public Map<String, Object> status(@RequestParam(defaultValue = "false") boolean async) {
+		if (async) return performance.status(this::indexStatus);
+		return indexStatus();
+	}
+
+	private Map<String, Object> indexStatus() {
 		Map<String, Object> body = new LinkedHashMap<>();
 		body.put("sources", repository.syncStates());
 		body.put("summary", repository.indexSummary());
 		body.put("knownSources", ingestService.sourceKeys());
 		// 열려 있는 백필 줄기와 남은 구간. "언제 끝나나"가 운영자의 첫 질문이라 따로 낸다.
 		body.put("backfill", repository.backfillProgress());
+		body.put("attachmentSearch", repository.attachmentCoverage());
 		return body;
 	}
 

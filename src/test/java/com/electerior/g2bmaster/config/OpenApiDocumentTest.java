@@ -65,6 +65,7 @@ class OpenApiDocumentTest {
 			// 기본 경로는 첨부 본문(bid_notice_document)까지 보고, /text 는 공고 텍스트만 본다.
 			"GET /api/search/notices",
 			"GET /api/search/notices/facets",
+			"GET /api/search/notices/count",
 			"GET /api/search/notices/text",
 			"GET /api/search/notices/text/facets",
 			"GET /api/search/notices/status",

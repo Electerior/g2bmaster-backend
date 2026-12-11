@@ -3,12 +3,15 @@ package com.electerior.g2bmaster.document;
 import com.electerior.g2bmaster.attachment.DocumentTextExtractor;
 import com.electerior.g2bmaster.attachment.HwpTextMain;
 import com.electerior.g2bmaster.attachment.ParsedDocument;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.jar.JarFile;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -36,11 +39,31 @@ public class HwpSubprocessExtractor {
 
 	private final String javaBin;
 	private final String classpath;
+	private final String bootArchive;
 
 	public HwpSubprocessExtractor() {
 		this.javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
 		// 지금 이 JVM 의 클래스패스를 그대로 물려준다 — 의존성 목록을 두 곳에서 관리하지 않는다.
 		this.classpath = System.getProperty("java.class.path");
+		this.bootArchive = findBootArchive(classpath);
+	}
+
+	/** java -jar 로 실행한 배포본의 클래스와 의존성은 BOOT-INF 안에 있다. */
+	private static String findBootArchive(String classpath) {
+		for (String entry : classpath.split(Pattern.quote(File.pathSeparator))) {
+			if (!entry.endsWith(".jar") || !Files.isRegularFile(Path.of(entry))) {
+				continue;
+			}
+			try (JarFile jar = new JarFile(entry)) {
+				if (jar.getJarEntry("BOOT-INF/classes/com/electerior/g2bmaster/attachment/HwpTextMain.class") != null
+						&& jar.getJarEntry("org/springframework/boot/loader/launch/PropertiesLauncher.class") != null) {
+					return Path.of(entry).toAbsolutePath().toString();
+				}
+			} catch (IOException e) {
+				log.debug("HWP 자식 프로세스의 배포 아카이브 확인 실패: {}", entry, e);
+			}
+		}
+		return null;
 	}
 
 	/** @return 뽑은 본문. {@code pageCount} 는 0 이다 — 프로세스 경계 너머로 옮길 값이 아니다 */
@@ -62,8 +85,12 @@ public class HwpSubprocessExtractor {
 			// readAllBytes() 로 스트림이 닫히기를 기다리는데, 자식이 안 끝나는 파일에 물리면
 			// 스트림도 영원히 안 닫혀 부모까지 같이 멈춘다 — 타임아웃을 걸어 둔 waitFor 는
 			// 그 뒤 줄이라 아예 도달하지 못한다. 실측으로 이 상태를 먼저 만들어 봤다.
-			process = new ProcessBuilder(List.of(javaBin, "-cp", classpath,
-					"com.electerior.g2bmaster.attachment.HwpTextMain", temp.toString()))
+			// 일반 클래스패스는 직접 실행하고, 실행형 JAR 는 Boot 로더가 중첩 의존성을 열게 한다.
+			List<String> command = bootArchive == null
+					? List.of(javaBin, "-cp", classpath, HwpTextMain.class.getName(), temp.toString())
+					: List.of(javaBin, "-Dloader.main=" + HwpTextMain.class.getName(), "-cp", bootArchive,
+							"org.springframework.boot.loader.launch.PropertiesLauncher", temp.toString());
+			process = new ProcessBuilder(command)
 					.redirectOutput(outFile.toFile())
 					.redirectError(errFile.toFile())
 					.start();

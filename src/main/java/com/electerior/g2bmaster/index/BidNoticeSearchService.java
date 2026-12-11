@@ -179,6 +179,11 @@ public class BidNoticeSearchService {
 	 * 한쪽에만 칸이 있으면 분기가 생긴다.
 	 */
 	private Map<String, Object> searchMeta(BidNoticeQueryBuilder.Where where, boolean includeAttachments) {
+		return searchMeta(where, includeAttachments, true);
+	}
+
+	Map<String, Object> searchMeta(BidNoticeQueryBuilder.Where where, boolean includeAttachments,
+			boolean loadCoverage) {
 		Map<String, Object> meta = new LinkedHashMap<>();
 		Map<String, Object> attachment = new LinkedHashMap<>();
 		attachment.put("scope", includeAttachments);
@@ -187,7 +192,7 @@ public class BidNoticeSearchService {
 		attachment.put("excludeApplied", where.excludesByAttachment());
 		attachment.put("skippedTerms", where.attachment() == null
 				? List.of() : where.attachment().skippedTerms());
-		if (includeAttachments) {
+		if (includeAttachments && loadCoverage) {
 			attachment.putAll(repository.attachmentCoverage());
 		}
 		meta.put("attachmentSearch", attachment);
@@ -234,7 +239,7 @@ public class BidNoticeSearchService {
 	 * <p>검색과 패싯이 <b>반드시 같은 조건</b>을 써야 하므로 한 곳에서만 만든다. 갈라 두면
 	 * 언젠가 한쪽에만 필터가 추가되고, 화면은 "12건"이라 써 놓고 3건을 보여준다.
 	 */
-	private BidNoticeQueryBuilder buildBuilder(NoticeSearchRequest request, boolean includeAttachments) {
+	BidNoticeQueryBuilder buildBuilder(NoticeSearchRequest request, boolean includeAttachments) {
 		return new BidNoticeQueryBuilder()
 				.attachmentScope(includeAttachments)
 				.keywords(request.and(), request.or(), request.not())
@@ -256,7 +261,7 @@ public class BidNoticeSearchService {
 				.amountBetween(request.minAmount(), request.maxAmount());
 	}
 
-	private BidNoticeQueryBuilder.Where buildWhere(NoticeSearchRequest request, boolean includeAttachments) {
+	BidNoticeQueryBuilder.Where buildWhere(NoticeSearchRequest request, boolean includeAttachments) {
 		return buildBuilder(request, includeAttachments).build();
 	}
 
@@ -270,7 +275,7 @@ public class BidNoticeSearchService {
 	 * <p>{@link #orderBy} 와 저장소의 경로 선택이 <b>같은 판정</b>을 봐야 하므로 따로 뽑아 둔다.
 	 * 둘이 갈라지면 관련도로 정렬하면서 전문검색 전용 질의를 안 타거나 그 반대가 된다.
 	 */
-	private static String effectiveSortKey(NoticeSearchRequest request, boolean fullText) {
+	static String effectiveSortKey(NoticeSearchRequest request, boolean fullText) {
 		String key = request.sort() == null ? "" : request.sort().trim();
 		return SORTS.containsKey(key) ? key : (fullText ? RELEVANCE : "created");
 	}
@@ -349,7 +354,7 @@ public class BidNoticeSearchService {
 	 * 컴포넌트마다 {@code JSON.parse} 를 부르게 되고, 그중 한 곳이 빠지면 화면에
 	 * {@code [object Object]} 나 원시 JSON 이 그대로 뜬다.
 	 */
-	private Map<String, Object> shape(Map<String, Object> row, LocalDateTime now) {
+	Map<String, Object> shape(Map<String, Object> row, LocalDateTime now) {
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("id", row.get("id"));
 		// DB ENUM 값(G2B/NURI/D2B)과 팬아웃 계약의 _source(g2b/private-g2b/d2b)를 함께 준다 —

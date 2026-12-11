@@ -148,6 +148,7 @@ public class DocumentExtractionWorker {
 			}
 		}
 		Result result = new Result(seeded, done.get(), failed.get(), completed);
+		if (result.extracted() > 0) repository.notifySearchIndexChanged();
 		log.info("첨부 추출 회차 — 슬롯 {}개 생성, 성공 {}건, 실패 {}건, 공고 {}건 색인 완료",
 				result.seeded(), result.extracted(), result.failed(), result.noticesCompleted());
 		return result;

@@ -90,6 +90,10 @@ public class BidNoticeIndexRepository {
 			"source_ext", "g2b_pblanc_no", "g2b_pblanc_odr");
 
 	private final NamedParameterJdbcTemplate jdbc;
+	private org.springframework.context.ApplicationEventPublisher events;
+
+	@org.springframework.beans.factory.annotation.Autowired
+	void setEvents(org.springframework.context.ApplicationEventPublisher events) { this.events = events; }
 
 	public BidNoticeIndexRepository(NamedParameterJdbcTemplate jdbc) {
 		this.jdbc = jdbc;
@@ -122,7 +126,9 @@ public class BidNoticeIndexRepository {
 		if (rows == null || rows.isEmpty()) {
 			return 0;
 		}
-		return upsertChunk(rows);
+		int updated = upsertChunk(rows);
+		if (updated > 0 && events != null) events.publishEvent(new NoticeSearchCache.DataChanged());
+		return updated;
 	}
 
 	/** 한 묶음을 통째로 시도하고, 거부되면 반으로 갈라 다시 시도한다. */
@@ -499,7 +505,17 @@ public class BidNoticeIndexRepository {
 	 */
 	public List<Map<String, Object>> search(BidNoticeQueryBuilder.Where where, String orderBy,
 			int limit, int offset, boolean relevanceSorted) {
-		int page = Math.min(Math.max(limit, 1), MAX_LIMIT);
+		return searchRows(where, orderBy, limit, offset, relevanceSorted, MAX_LIMIT);
+	}
+
+	public List<Map<String, Object>> searchWithLookahead(BidNoticeQueryBuilder.Where where, String orderBy,
+			int pageSize, int offset, boolean relevanceSorted) {
+		return searchRows(where, orderBy, pageSize + 1, offset, relevanceSorted, MAX_LIMIT + 1);
+	}
+
+	private List<Map<String, Object>> searchRows(BidNoticeQueryBuilder.Where where, String orderBy,
+			int limit, int offset, boolean relevanceSorted, int maxLimit) {
+		int page = Math.min(Math.max(limit, 1), maxLimit);
 		int skip = Math.max(offset, 0);
 		MapSqlParameterSource params = new MapSqlParameterSource(where.params())
 				.addValue("limit", page)
@@ -525,9 +541,12 @@ public class BidNoticeIndexRepository {
 			sql = fullTextSql(where, orderBy);
 		}
 		else {
-			sql = "SELECT " + LIST_COLUMNS + where.relevanceSelect() + fromClause(where)
+			String ids = "SELECT n.id AS fid, n.source AS fsource" + where.relevanceSelect() + fromClause(where)
 					+ where.sql() + attachmentExcludeCondition(where)
 					+ "\n ORDER BY " + orderBy + "\n LIMIT :limit OFFSET :offset";
+			sql = "SELECT " + LIST_COLUMNS + where.relevanceSelect()
+					+ " FROM (" + ids + ") page_ids JOIN bid_notice n"
+					+ " ON n.id=page_ids.fid AND n.source=page_ids.fsource\n ORDER BY " + orderBy;
 		}
 		return jdbc.queryForList(sql, params);
 	}
@@ -831,6 +850,65 @@ public class BidNoticeIndexRepository {
 				new MapSqlParameterSource(where.params()).addValue("facetLimit", limit));
 	}
 
+	/** All requested axes share one materialized set of matching notices. */
+	public Map<String, Object> facetBundle(BidNoticeQueryBuilder.Where where,
+			BidNoticeQueryBuilder.Where stageWhere, String axis) {
+		Map<String, String> columns = Map.of("category", "category", "division", "business_division",
+				"region", "region", "state", "state", "source", "source");
+		List<String> axes = axis == null ? List.of("category", "division", "region", "state", "source")
+				: List.of(axis);
+		boolean separateStage = axes.contains("category") && !where.equals(stageWhere);
+		String ctes = "WITH matched AS (" + facetRowsSql(where) + ")";
+		if (separateStage) ctes += ", stages AS (" + facetRowsSql(stageWhere) + ")";
+		List<String> groups = new ArrayList<>();
+		for (String name : axes) {
+			String column = columns.get(name);
+			String table = separateStage && name.equals("category") ? "stages" : "matched";
+			groups.add("SELECT '" + name + "' AS axis, n." + column
+					+ " AS value, COUNT(*) AS count FROM " + table + " n"
+					+ " WHERE n." + column + " IS NOT NULL AND n." + column + " <> ''"
+					+ " GROUP BY n." + column);
+		}
+		groups.add("SELECT 'total' AS axis, NULL AS value, COUNT(*) AS count FROM matched");
+		String sql = ctes + " SELECT axis, value, count FROM (SELECT b.*,"
+				+ " ROW_NUMBER() OVER (PARTITION BY axis ORDER BY count DESC, value) AS rn"
+				+ " FROM (" + String.join(" UNION ALL ", groups) + ") b) ranked"
+				+ " WHERE rn <= 30 ORDER BY axis, count DESC, value";
+		Map<String, Object> out = new LinkedHashMap<>();
+		for (String name : axes) out.put(name, new ArrayList<Map<String, Object>>());
+		for (Map<String, Object> row : jdbc.queryForList(sql, new MapSqlParameterSource(where.params()))) {
+			String name = String.valueOf(row.get("axis"));
+			if (name.equals("total")) out.put("total", row.get("count"));
+			else {
+				@SuppressWarnings("unchecked")
+				List<Map<String, Object>> buckets = (List<Map<String, Object>>) out.get(name);
+				buckets.add(Map.of("value", row.get("value"), "count", row.get("count")));
+			}
+		}
+		return out;
+	}
+
+	private static String facetRowsSql(BidNoticeQueryBuilder.Where where) {
+		String dimensions = "n.id, n.source, n.category, n.business_division, n.region, n.state";
+		if (!where.unionsAttachments()) {
+			// DISTINCT also prevents MySQL from merging this CTE back into each GROUP BY.
+			return "SELECT DISTINCT " + dimensions + fromClause(where) + where.sql()
+					+ attachmentExcludeCondition(where);
+		}
+		String filters = where.filterSql().isEmpty() ? "" : " AND " + where.filterSql();
+		String notice = "SELECT n.id AS fid, n.source AS fsource FROM bid_notice n WHERE "
+				+ where.keywordSql() + filters;
+		String documents = "SELECT n.id AS fid, n.source AS fsource FROM bid_notice_document d"
+				+ " JOIN bid_notice n ON n.id=d.notice_id AND n.source=d.source"
+				+ " WHERE d.status='done' AND MATCH(d.body_text) AGAINST (:ftDocQuery IN BOOLEAN MODE)" + filters;
+		String excludeJoin = where.excludesByAttachment()
+				? " LEFT JOIN (" + attachmentExcludeSetSql() + ") xd ON xd.notice_id=n.id AND xd.source=n.source"
+				: "";
+		return "SELECT DISTINCT " + dimensions + " FROM (" + notice + " UNION " + documents
+				+ ") ids JOIN bid_notice n ON n.id=ids.fid AND n.source=ids.fsource" + excludeJoin
+				+ (where.excludesByAttachment() ? " WHERE xd.notice_id IS NULL" : "");
+	}
+
 	// ── 상태 전이 ───────────────────────────────────────────────────────────
 
 	/**
@@ -846,13 +924,15 @@ public class BidNoticeIndexRepository {
 	 * @return 전이된 행 수
 	 */
 	public int sweepClosed() {
-		return jdbc.update("""
+		int updated = jdbc.update("""
 				UPDATE bid_notice
 				   SET category = '마감', updated_at = NOW(6)
 				 WHERE category = '입찰'
 				   AND close_date IS NOT NULL
 				   AND close_date < NOW(6)
 				""", new MapSqlParameterSource());
+		if (updated > 0 && events != null) events.publishEvent(new NoticeSearchCache.DataChanged());
+		return updated;
 	}
 
 	// ── 워터마크 ────────────────────────────────────────────────────────────
